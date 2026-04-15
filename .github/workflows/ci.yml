@@ -1,0 +1,147 @@
+# =============================================================================
+# GitHub Actions - CI/CD Pipeline
+# 觸發條件：push 到 main/develop，或 PR 到 main
+# =============================================================================
+
+name: Cypress E2E Tests + Allure Report
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  # 手動觸發
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '測試環境'
+        required: true
+        default: 'staging'
+        type: choice
+        options: [staging, production]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ${{ github.repository }}
+
+jobs:
+  # ─── E2E 測試 ─────────────────────────────────────────────────────────────
+  e2e-test:
+    name: 🧪 Cypress E2E Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
+
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 📦 Install dependencies
+        run: npm ci
+
+      # 下載上次的 Allure history（保留趨勢圖）
+      - name: 📜 Restore Allure history
+        uses: actions/download-artifact@v4
+        with:
+          name: allure-history
+          path: allure-results/history
+        continue-on-error: true  # 首次執行時不會有此 artifact
+
+      # 執行 Cypress 測試
+      - name: 🚀 Run Cypress (${{ matrix.browser }})
+        uses: cypress-io/github-action@v6
+        with:
+          browser: ${{ matrix.browser }}
+          record: false
+        env:
+          CYPRESS_baseUrl: ${{ secrets.CYPRESS_BASE_URL || 'https://example.com' }}
+          CYPRESS_ENVIRONMENT: ${{ github.event.inputs.environment || 'ci' }}
+        continue-on-error: true  # 測試失敗不阻止報告產生
+
+      # 上傳 Allure 原始結果
+      - name: 📤 Upload allure-results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allure-results-${{ matrix.browser }}
+          path: allure-results/
+          retention-days: 7
+
+      # 上傳截圖（失敗時）
+      - name: 📸 Upload screenshots
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cypress-screenshots-${{ matrix.browser }}
+          path: cypress/screenshots/
+          retention-days: 7
+
+  # ─── 產生 Allure 報告 ──────────────────────────────────────────────────────
+  generate-report:
+    name: 📊 Generate Allure Report
+    runs-on: ubuntu-latest
+    needs: e2e-test
+    if: always()  # 即使測試失敗也要產生報告
+
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+
+      # 下載所有瀏覽器的測試結果
+      - name: 📥 Download allure-results (chrome)
+        uses: actions/download-artifact@v4
+        with:
+          name: allure-results-chrome
+          path: allure-results/
+        continue-on-error: true
+
+      - name: 📥 Download allure-results (firefox)
+        uses: actions/download-artifact@v4
+        with:
+          name: allure-results-firefox
+          path: allure-results/
+        continue-on-error: true
+
+      # 產生 Allure 報告
+      - name: 📊 Generate Allure Report
+        uses: simple-elf/allure-report-action@master
+        with:
+          allure_results: allure-results
+          allure_report: allure-report
+          allure_history: allure-history
+          keep_reports: 20  # 保留最近 20 次報告
+
+      # 儲存 history（給下次使用）
+      - name: 💾 Save Allure history
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-history
+          path: allure-history/
+          retention-days: 90
+
+      # 上傳完整報告
+      - name: 📤 Upload Allure Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-report
+          path: allure-report/
+          retention-days: 30
+
+      # 部署到 GitHub Pages
+      - name: 🚀 Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: allure-report
+          publish_branch: gh-pages

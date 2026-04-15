@@ -1,0 +1,29 @@
+# =============================================================================
+# Docker Compose Override - CI 環境專用
+# 使用: docker-compose -f docker-compose.yml -f docker-compose.ci.yml up
+#
+# CI 額外設定：
+#   - 移除 profiles（CI 不需手動指定）
+#   - 關閉影片錄製（加快速度）
+#   - 加入 CI 環境變數
+# =============================================================================
+
+version: '3.9'
+
+services:
+  cypress:
+    profiles: []   # 覆蓋掉 profile，CI 直接啟動
+    environment:
+      - CYPRESS_baseUrl=${CYPRESS_BASE_URL}
+      - CYPRESS_ENVIRONMENT=ci
+      - CYPRESS_video=false          # CI 不錄影，節省時間
+      - CYPRESS_screenshotOnRunFailure=true
+    # CI 中使用 xvfb 執行（無頭模式）
+    command: ["cypress", "run", "--browser", "chrome", "--headless"]
+
+  allure-generator:
+    profiles: []   # 覆蓋掉 profile
+
+  nginx:
+    profiles: []   # 覆蓋掉 profile
+    # CI 不一定需要啟動 nginx，可選擇性啟用

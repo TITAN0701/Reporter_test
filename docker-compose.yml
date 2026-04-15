@@ -1,0 +1,82 @@
+# =============================================================================
+# Docker Compose - 本機開發 / 手動執行
+# 
+# 服務說明：
+#   cypress          → 執行 E2E 測試，產出 allure-results/
+#   allure-generator → 將 results 轉換為靜態 HTML 報告
+#   nginx            → 提供 Allure 報告 Web UI（http://localhost:8080）
+# =============================================================================
+
+version: '3.9'
+
+services:
+
+  # ─── 1. Cypress 測試執行器 ─────────────────────────────────────────────────
+  cypress:
+    build:
+      context: .
+      dockerfile: docker/cypress/Dockerfile
+    container_name: cypress-runner
+    environment:
+      - CYPRESS_baseUrl=${CYPRESS_BASE_URL:-https://example.com}
+      - CYPRESS_ENVIRONMENT=${ENVIRONMENT:-local}
+    volumes:
+      # 測試結果輸出到本機（供報告產生器使用）
+      - ./allure-results:/app/allure-results
+      - ./cypress/screenshots:/app/cypress/screenshots
+      - ./cypress/videos:/app/cypress/videos
+    networks:
+      - test-network
+    # 測試完即退出（不保持 container 存活）
+    profiles:
+      - test
+
+  # ─── 2. Allure 報告產生器 ──────────────────────────────────────────────────
+  allure-generator:
+    build:
+      context: .
+      dockerfile: docker/allure/Dockerfile
+    container_name: allure-generator
+    volumes:
+      - ./allure-results:/app/allure-results:ro   # 讀取測試結果（唯讀）
+      - ./allure-report:/app/allure-report          # 輸出 HTML 報告
+      - ./scripts:/usr/local/bin/scripts:ro
+    networks:
+      - test-network
+    depends_on:
+      cypress:
+        condition: service_completed_successfully
+    profiles:
+      - test
+
+  # ─── 3. Nginx 報告伺服器 ───────────────────────────────────────────────────
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: allure-report-server
+    ports:
+      - "${REPORT_PORT:-8080}:80"
+    volumes:
+      - ./allure-report:/usr/share/nginx/html:ro       # Allure 靜態報告
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro  # 自訂設定
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - test-network
+    restart: unless-stopped
+    profiles:
+      - serve
+
+networks:
+  test-network:
+    driver: bridge
+
+# =============================================================================
+# 使用方式：
+#   執行測試：       docker-compose --profile test up --abort-on-container-exit
+#   啟動報告伺服器：  docker-compose --profile serve up -d
+#   全流程一鍵執行：  docker-compose --profile test --profile serve up
+# =============================================================================
